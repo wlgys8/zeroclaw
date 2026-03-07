@@ -369,6 +369,56 @@ tokio::task_local! {
     static SAFETY_HEARTBEAT_CONFIG: Option<SafetyHeartbeatConfig>;
     static TOOL_LOOP_PROGRESS_MODE: ProgressMode;
     static TOOL_LOOP_COST_ENFORCEMENT_CONTEXT: Option<CostEnforcementContext>;
+    static TOOL_LOOP_CHANNEL_CONTEXT: Option<crate::channels::ChannelContext>;
+}
+
+/// Get the current channel and reply target from the tool loop context.
+///
+/// This reads from the TOOL_LOOP_CHANNEL_CONTEXT task_local variable,
+/// which is set by the agent loop when processing channel messages.
+///
+/// # Returns
+///
+/// - `Some((channel, reply_target))` if in a non-cli tool loop context with a channel
+/// - `None` if in CLI mode or context not available
+pub(crate) fn get_current_channel_context() -> Option<(Arc<dyn crate::channels::Channel>, String)> {
+    TOOL_LOOP_CHANNEL_CONTEXT
+        .try_with(|ctx| {
+            ctx.as_ref()
+                .as_ref()
+                .map(|ctx| (Arc::clone(&ctx.channel), ctx.reply_target.clone()))
+        })
+        .ok()
+        .flatten()
+}
+
+/// Test helper to run a function with a channel context.
+///
+/// # Arguments
+///
+/// * `channel_context` - The channel context to set
+/// * `f` - The async function to run with the context
+///
+/// # Example
+///
+/// ```ignore
+/// use crate::channels::ChannelContext;
+/// let ctx = ChannelContext::new(channel, "test_chat".to_string());
+/// with_channel_context(ctx, async {
+///     // Code that needs channel context
+/// }).await;
+/// ```
+#[cfg(test)]
+pub async fn with_channel_context<F, R>(
+    channel_context: crate::channels::ChannelContext,
+    f: F,
+) -> R
+where
+    F: std::future::Future<Output = R>,
+{
+    TOOL_LOOP_CHANNEL_CONTEXT
+        .scope(Some(channel_context), f)
+        .await
 }
 
 /// Configuration for periodic safety-constraint re-injection (heartbeat).
@@ -1098,6 +1148,7 @@ pub(crate) async fn run_tool_call_loop_with_non_cli_approval_context(
     progress_mode: ProgressMode,
     safety_heartbeat: Option<SafetyHeartbeatConfig>,
     canary_tokens_enabled: bool,
+    channel_context: Option<crate::channels::ChannelContext>,
 ) -> Result<String> {
     let reply_target = non_cli_approval_context
         .as_ref()
@@ -1110,27 +1161,30 @@ pub(crate) async fn run_tool_call_loop_with_non_cli_approval_context(
                 safety_heartbeat,
                 TOOL_LOOP_CANARY_TOKENS_ENABLED.scope(
                     canary_tokens_enabled,
-                    TOOL_LOOP_NON_CLI_APPROVAL_CONTEXT.scope(
-                        non_cli_approval_context,
-                        TOOL_LOOP_REPLY_TARGET.scope(
-                            reply_target,
-                            run_tool_call_loop(
-                                provider,
-                                history,
-                                tools_registry,
-                                observer,
-                                provider_name,
-                                model,
-                                temperature,
-                                silent,
-                                approval,
-                                channel_name,
-                                multimodal_config,
-                                max_tool_iterations,
-                                cancellation_token,
-                                on_delta,
-                                hooks,
-                                excluded_tools,
+                    TOOL_LOOP_CHANNEL_CONTEXT.scope(
+                        channel_context,
+                        TOOL_LOOP_NON_CLI_APPROVAL_CONTEXT.scope(
+                            non_cli_approval_context,
+                            TOOL_LOOP_REPLY_TARGET.scope(
+                                reply_target,
+                                run_tool_call_loop(
+                                    provider,
+                                    history,
+                                    tools_registry,
+                                    observer,
+                                    provider_name,
+                                    model,
+                                    temperature,
+                                    silent,
+                                    approval,
+                                    channel_name,
+                                    multimodal_config,
+                                    max_tool_iterations,
+                                    cancellation_token,
+                                    on_delta,
+                                    hooks,
+                                    excluded_tools,
+                                ),
                             ),
                         ),
                     ),
@@ -4868,6 +4922,7 @@ mod tests {
             ProgressMode::Verbose,
             None,
             false,
+            None, // channel_context: Test has no channel context
         )
         .await
         .expect("tool loop should continue after non-cli approval");
@@ -4948,6 +5003,7 @@ mod tests {
             ProgressMode::Verbose,
             None,
             false,
+            None, // channel_context: Test has no channel context
         )
         .await
         .expect("tool loop should continue after non-cli approval");

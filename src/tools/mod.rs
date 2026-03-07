@@ -59,6 +59,7 @@ pub mod memory_forget;
 pub mod memory_observe;
 pub mod memory_recall;
 pub mod memory_store;
+pub mod message_send;
 pub mod model_routing_config;
 pub mod openclaw_migration;
 pub mod orchestration_settings;
@@ -462,6 +463,7 @@ pub fn all_tools_with_runtime(
             security.clone(),
             workspace_dir.to_path_buf(),
         )),
+        Arc::new(message_send::MessageSendTool::with_defaults()),
     ];
 
     if has_shell_access {

@@ -72,6 +72,35 @@ pub use slack::SlackChannel;
 pub use telegram::TelegramChannel;
 pub use traits::{Channel, SendMessage};
 pub use wati::WatiChannel;
+
+/// Channel context for tools that need to send messages.
+///
+/// This encapsulates the channel and reply target information.
+/// It is set via task_local storage by the agent loop when processing
+/// channel messages, allowing tools to retrieve the current context
+/// at execution time.
+#[derive(Clone)]
+pub struct ChannelContext {
+    /// The channel to send messages through
+    pub channel: Arc<dyn crate::channels::Channel>,
+    /// Default recipient for messages
+    pub reply_target: String,
+}
+
+impl ChannelContext {
+    /// Create a new channel context.
+    pub fn new(channel: Arc<dyn crate::channels::Channel>, reply_target: String) -> Self {
+        Self {
+            channel,
+            reply_target,
+        }
+    }
+
+    /// Get the channel and reply target.
+    pub fn get_channel_and_recipient(&self) -> (Arc<dyn crate::channels::Channel>, String) {
+        (Arc::clone(&self.channel), self.reply_target.clone())
+    }
+}
 pub use whatsapp::WhatsAppChannel;
 #[cfg(feature = "whatsapp-web")]
 pub use whatsapp_web::WhatsAppWebChannel;
@@ -4045,6 +4074,19 @@ If this input is legitimate, rephrase the request and avoid instruction-override
 
     let (approval_prompt_tx, mut approval_prompt_rx) =
         tokio::sync::mpsc::unbounded_channel::<NonCliApprovalPrompt>();
+
+    // Build channel context for message_send tool
+    let channel_context = if msg.channel != "cli" {
+        target_channel.as_ref().map(|channel| {
+            crate::channels::ChannelContext::new(
+                Arc::clone(channel),
+                msg.reply_target.clone(),
+            )
+        })
+    } else {
+        None
+    };
+
     let non_cli_approval_context = if msg.channel != "cli" && target_channel.is_some() {
         Some(NonCliApprovalContext {
             sender: msg.sender.clone(),
@@ -4110,6 +4152,7 @@ If this input is legitimate, rephrase the request and avoid instruction-override
                     progress_mode,
                     ctx.safety_heartbeat.clone(),
                     runtime_canary_tokens_snapshot(ctx.as_ref()),
+                    channel_context,
                 ),
             ),
         ) => LlmExecutionResult::Completed(result),
